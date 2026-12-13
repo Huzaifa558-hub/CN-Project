@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.env*
+*.sqlite*
+*.db*
+*.pcap*
+*.etl
+*.pem
+*.key
+*.csv
+!data/examples/students.csv
+*.jsonl
+runtime/
+data/*
+!data/examples/

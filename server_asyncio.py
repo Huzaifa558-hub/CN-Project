@@ -3,25 +3,30 @@ import argparse
 import asyncio
 import json
 import signal
+import socket
 import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from limits import positive
-from metrics import Metrics
+from metrics import Metrics, resource_snapshot
 from protocol import Fault, MAX_FRAME, invalid_constant
 from service import Service
 from store import DEFAULT_DB, Store
 
 
 class AsyncServer:
-    def __init__(self, service, metrics, connections, requests):
+    def __init__(self, service, metrics, connections, requests, tcp_nodelay=True):
         self.service = service
         self.metrics = metrics
         self.connections = asyncio.Semaphore(connections)
         self.requests = asyncio.Semaphore(requests)
         self.executor = ThreadPoolExecutor(max_workers=requests, thread_name_prefix="exam-service")
         self.active = 0
+        self.tcp_nodelay = tcp_nodelay
+        self.drained = asyncio.Event()
+        self.drained.set()
+        self.writers = set()
 
     async def handle_client(self, reader, writer):
         if self.connections.locked():
@@ -39,6 +44,12 @@ class AsyncServer:
         await self.connections.acquire()
 
         self.active += 1
+        self.drained.clear()
+        self.writers.add(writer)
+        if self.tcp_nodelay:
+            sock = writer.get_extra_info("socket")
+            if sock is not None:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         peer = writer.get_extra_info("peername")
         self.metrics.event("accepted", peer=str(peer), transport="asyncio")
         first_frame = True
@@ -68,10 +79,12 @@ class AsyncServer:
 
                 if self.requests.locked():
                     reply = {"id": rid, "ok": False, "error": "BUSY"}
-                    self.metrics.event("requests", error="BUSY", queue_depth=self.service.store.queue.qsize())
+                    self.metrics.event("requests", error="BUSY", queue_depth=self.service.store.queue.qsize(),
+                                       request_id=rid, operation=msg["op"], transport="asyncio")
                 else:
                     await self.requests.acquire()
                     start = time.monotonic()
+                    started_at = time.time()
                     try:
                         loop = asyncio.get_running_loop()
                         reply = await loop.run_in_executor(self.executor, self.service.handle, msg)
@@ -86,7 +99,12 @@ class AsyncServer:
                         error=reply.get("error"),
                         latency_ms=round(1000 * (time.monotonic() - start), 3),
                         queue_depth=self.service.store.queue.qsize(),
+                        request_id=rid,
+                        operation=msg["op"],
+                        started_at=started_at,
                         transport="asyncio",
+                        writer_batches=self.service.store.batches_committed,
+                        writer_operations=self.service.store.operations_committed,
                     )
 
                 payload = json.dumps(reply, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -112,6 +130,7 @@ class AsyncServer:
             self.metrics.event("connection_error", error="DISCONNECT")
         finally:
             self.active -= 1
+            self.writers.discard(writer)
             self.connections.release()
             writer.close()
             try:
@@ -119,17 +138,32 @@ class AsyncServer:
             except (OSError, asyncio.CancelledError):
                 pass
             self.metrics.event("closed", transport="asyncio")
+            if not self.writers:
+                self.drained.set()
+
+    async def close_connections(self):
+        for writer in tuple(self.writers):
+            writer.close()
+        try:
+            await asyncio.wait_for(self.drained.wait(), timeout=5)
+        except asyncio.TimeoutError:
+            for writer in tuple(self.writers):
+                writer.close()
 
 
 async def run(args):
     store = Store(args.db, args.queue)
     service = Service(store)
     metrics = Metrics()
-    app = AsyncServer(service, metrics, args.connections, args.requests)
-    server = await asyncio.start_server(app.handle_client, args.host, args.port)
+    app = AsyncServer(service, metrics, args.connections, args.requests, args.tcp_nodelay)
+    server = await asyncio.start_server(app.handle_client, args.host, args.port, backlog=args.backlog)
     sockets = server.sockets or []
     port = sockets[0].getsockname()[1] if sockets else args.port
-    metrics.event("ready", port=port, transport="asyncio")
+    metrics.event("ready", port=port, transport="asyncio",
+                  connections=args.connections, requests=args.requests, queue=args.queue,
+                  backlog=args.backlog, tcp_nodelay=args.tcp_nodelay,
+                  group_commit_size=args.group_commit_size,
+                  group_commit_window_ms=args.group_commit_window_ms)
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -139,10 +173,32 @@ async def run(args):
         except (NotImplementedError, RuntimeError):
             pass
 
-    async with server:
-        await stop.wait()
-    app.executor.shutdown(wait=True)
-    store.close()
+    sampler = asyncio.create_task(sample_metrics(app, metrics))
+    try:
+        async with server:
+            await stop.wait()
+    finally:
+        server.close()
+        await server.wait_closed()
+        await app.close_connections()
+        sampler.cancel()
+        try:
+            await sampler
+        except asyncio.CancelledError:
+            pass
+        app.executor.shutdown(wait=True)
+        store.close()
+
+
+async def sample_metrics(app, metrics):
+    while True:
+        await asyncio.sleep(1)
+        metrics.event("resources", resource=resource_snapshot(),
+                      active_connections=app.active,
+                      queue_depth=app.service.store.queue.qsize(),
+                      writer_batches=app.service.store.batches_committed,
+                      writer_operations=app.service.store.operations_committed,
+                      transport="asyncio")
 
 
 def main():
@@ -153,7 +209,13 @@ def main():
     parser.add_argument("--connections", type=positive, default=128)
     parser.add_argument("--requests", type=positive, default=64)
     parser.add_argument("--queue", type=positive, default=64)
+    parser.add_argument("--backlog", type=positive, default=128)
+    parser.add_argument("--tcp-nodelay", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--group-commit-size", type=positive, default=1)
+    parser.add_argument("--group-commit-window-ms", type=int, default=0)
     args = parser.parse_args()
+    if args.group_commit_window_ms < 0:
+        parser.error("--group-commit-window-ms cannot be negative")
     asyncio.run(run(args))
 
 

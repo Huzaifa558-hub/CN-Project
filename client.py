@@ -15,27 +15,57 @@ from protocol import Fault, receive, send
 
 class Client:
     """One outstanding exchange per persistent socket (including heartbeats)."""
-    def __init__(self, host, port):
+    def __init__(self, host, port, source_address=None, read_delay_seconds=0):
         self.address = (host, port)
+        self.source_address = source_address
+        self.read_delay_seconds = read_delay_seconds
         self.sock = None
         self.lock = threading.Lock()
         self.token = None
+        self.last_attempts = 0
+        self.last_retries = 0
+        self.last_connect_ms = 0.0
+        self.connect_ms_this_call = 0.0
+        self.last_first_attempt_error = None
+        self.reconnects = 0
+        self.connections_opened = 0
 
     def disconnect(self):
         if self.sock:
             self.sock.close()
             self.sock = None
 
-    def call(self, op, **fields):
-        msg = {"id": uuid.uuid4().hex, "op": op, **fields}
+    def _connect(self):
+        started = time.monotonic()
+        try:
+            self.sock = socket.create_connection(
+                self.address, timeout=6, source_address=self.source_address
+            )
+        finally:
+            self.last_connect_ms = (time.monotonic() - started) * 1000
+            self.connect_ms_this_call += self.last_connect_ms
+        if self.connections_opened:
+            self.reconnects += 1
+        self.connections_opened += 1
+
+    def call(self, op, *, request_id=None, **fields):
+        msg = {"id": request_id or uuid.uuid4().hex, "op": op, **fields}
         if self.token:
             msg["token"] = self.token
         with self.lock:
+            self.last_attempts = 0
+            self.last_retries = 0
+            self.last_connect_ms = 0.0
+            self.connect_ms_this_call = 0.0
+            self.last_first_attempt_error = None
             for attempt in range(6):
+                self.last_attempts = attempt + 1
                 try:
                     if self.sock is None:
-                        self.sock = socket.create_connection(self.address, timeout=6)
+                        self._connect()
                     send(self.sock, msg)
+                    if self.read_delay_seconds:
+                        time.sleep(self.read_delay_seconds)
                     reply = receive(self.sock)
                     if reply.get("error") == "BUSY":
                         raise ConnectionError("server busy")
@@ -44,10 +74,15 @@ class Client:
                     if not reply["ok"]:
                         raise Fault(reply["error"])
                     return reply
-                except (EOFError, OSError):
+                except (EOFError, OSError, Fault) as exc:
+                    if attempt == 0:
+                        self.last_first_attempt_error = str(exc)
+                    if isinstance(exc, Fault):
+                        raise
                     self.disconnect()
                     if attempt == 5:
                         raise ConnectionError("retry budget exhausted")
+                    self.last_retries += 1
                     time.sleep(random.uniform(0, min(8, 0.5 * 2**attempt)))
 
 

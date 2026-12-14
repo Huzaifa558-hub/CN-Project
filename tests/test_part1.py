@@ -159,10 +159,12 @@ class Rules(Fixture):
 
 
 class Network(Fixture):
+    server_script = "server_threaded.py"
+
     def start(self, port=0, *options):
         self.logpath = self.folder / f"server-{time.time_ns()}.jsonl"
         with open(self.logpath, "wb") as log:
-            self.proc = subprocess.Popen([sys.executable, "server_threaded.py", "--port", str(port),
+            self.proc = subprocess.Popen([sys.executable, self.server_script, "--port", str(port),
                                           "--db", str(self.db), *options], cwd=ROOT, stdout=log, stderr=log)
         proc = self.proc
         def stop():

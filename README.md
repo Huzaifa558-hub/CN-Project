@@ -2,11 +2,11 @@
 
 Member 1's baseline runs a thread per admitted TCP connection. Students use a terminal to take an exam. Staff use a separate local CLI to import a class, set a deadline and inspect final submissions. The runtime uses Python 3.12 and the standard library.
 
-Member 2 also provides `server_asyncio.py`, an asyncio transport that uses the same
+Member 2 also provides `server_async.py`, an asyncio transport that uses the same
 `protocol.py`, `service.py`, SQLite writer and commit-before-ACK rules. Run it with:
 
 ```powershell
-py -3.12 server_asyncio.py --host 127.0.0.1 --port 9100 --db runtime/demo.sqlite3
+py -3.12 server_async.py --host 127.0.0.1 --port 9100 --db runtime/demo.sqlite3
 ```
 
 The asyncio server supports the same framing and operations as the threaded server.
@@ -25,4 +25,12 @@ Each run imports fresh fixtures, starts the real server on ephemeral loopback po
 - [Member 2 handoff](docs/HANDOFF_PART2.md) — asyncio transport, realistic workload, test evidence and capacity caveats.
 - [Wire protocol](docs/PROTOCOL.md) — framing, request examples, sequence ownership, deadline admission and retry rules.
 
-This is an AI-generated reference implementation for group review. The assignment requires group-authored core logic. See the authorship section before submitting.
+## Tools and AI assistance
+
+The application, tests, experiment scripts and documentation use Python's standard
+library and SQLite; no third-party Python packages are required. Docker uses the
+upstream `python:3.12-slim` image. OpenAI Codex / Copilot assistance was used to
+generate and edit code and tests. Group members must review, understand, and make
+their own contribution to core server logic, and disclose AI assistance according
+to course policy. See both handoff documents for the implementation walkthrough
+and known validation limits.

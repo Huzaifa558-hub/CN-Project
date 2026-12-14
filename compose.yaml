@@ -5,6 +5,14 @@ services:
       - "127.0.0.1:9100:9100"
     volumes:
       - exams:/var/lib/exam
+  server_asyncio:
+    build: .
+    profiles: ["tools"]
+    command: ["python", "server_asyncio.py", "--host", "0.0.0.0", "--port", "9100"]
+    ports:
+      - "127.0.0.1:9101:9100"
+    volumes:
+      - exams:/var/lib/exam
   client:
     build: .
     profiles: ["tools"]

@@ -34,3 +34,11 @@ generate and edit code and tests. Group members must review, understand, and mak
 their own contribution to core server logic, and disclose AI assistance according
 to course policy. See both handoff documents for the implementation walkthrough
 and known validation limits.
+## Part 3: Multi-Network Docker Lab & Transport Evaluation (E4–E8)
+
+Part 3 evaluates the TCP examination server across a 14-container, 6-subnet Docker topology (`compose.yaml` profile `lab`) with `tc netem`/`tbf` link shaping and `iptables` NAT/firewall isolation:
+
+* **Start the 14-container lab:**
+  ```bash
+  docker compose --profile lab up -d --build
+  

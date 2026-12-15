@@ -133,13 +133,15 @@ These conservative local capacities are implementation defaults. The proposal's 
 
 ## Verification evidence
 
-Windows, CPython 3.12.10, Python standard-library unittest. The suite executed **12 tests, all passed** in 17.271 seconds. All fixture databases and ports were isolated. Reproduce with the Windows launcher above, or use `run_all.ps1 -Python <path-to-python.exe>` with a specific interpreter. This machine used a temporary NuGet Python 3.12.10 runtime because its default python command runs 3.14.
+Environment on 14 December 2026:
 
-- A separate fresh import listed demo1 and demo2. The generator produced 2,000 synthetic data rows. The tested database import used the two-row example.
-- A scripted input stream drove the actual terminal CLI. Demo1 saved “byte offset” as q1 sequence 1, used the resume command and saw that value again, then submitted sequence 2. Admin inspection returned the same answer and receipt `d91e2111eabaa604206a35b5addb1276`. Automated terminal coverage also saved q2.
-- The crash test recorded three client-observed SAVE ACKs for successive edits in a separate ledger. It then sent SAVE 4 and SUBMIT 5, independently witnessed the commit, killed the server without reading either reply, and restarted on the same database and port. It reconciled all three earlier operation payloads and sequences, checked the latest draft versions, retried both unobserved replies, recovered the original receipt and counted exactly five operation rows.
-- Other checks covered fragmented/coalesced frames, malformed JSON/UTF-8, oversized frames, truncated connections, failed login, enrollment rejection, atomic import rollback, stale/conflicting sequences, deadline admission, submission ordering, post-finalization retries, writer rollback, connection saturation, automatic client retry and two concurrent students.
-- The crash evidence covers abrupt server-process termination. Physical power loss, device flush behavior and host failure need separate experiments. Docker CLI/Desktop was unavailable here. Docker build, service startup and volume recovery still require a Docker-equipped host.
+- Windows with CPython 3.13. The requested Python 3.12 runtime was not installed, so `py -3.12` could not start. The standard-library unittest suite was run successfully with `py -3.13 -m unittest discover -s tests -v`: **12 tests passed** in 27.354 seconds.
+- A separate fresh database `runtime/proof.sqlite3` was created with `admin.py init`, imported the example two-student CSV, loaded `net101`, and enrolled demo1 and demo2. `admin.py students` listed `demo1` and `demo2`.
+- The synthetic roster generator produced `runtime/proof-students.csv` with 2,000 rows.
+- A real server process on port 9101 and the actual terminal CLI completed an exam. Demo1 saved `proof answer` as q1 sequence 1, saved `proof boundaries` as q2 sequence 2, submitted sequence 3, and received receipt `477531d8eaef873d2ec60da5d24d1c8b`. `admin.py inspect` returned both final answers and the same receipt.
+- The automated suite also covers fragmented/coalesced frames, malformed JSON/UTF-8, oversized frames, truncated connections, failed login, enrollment rejection, atomic import rollback, stale/conflicting sequences, deadline admission, submission ordering, post-finalization retries, writer rollback, connection saturation, automatic client retry, disconnect/resume and two concurrent students.
+- The automated crash test sends SAVE and SUBMIT requests, witnesses submission commits independently, kills the server process without reading replies, restarts it on the same database and port, reconciles observed ACK ledger entries and retries both unobserved replies.
+- The crash evidence covers abrupt server-process termination. It does not cover physical power loss, storage-device flush behavior or host failure. Docker build/start/volume recovery was blocked because Docker Desktop's Linux engine API was not running. The Dockerfile and Compose configuration were not claimed as executed successfully.
 
 ## Limitations and Member 2 starting tasks
 

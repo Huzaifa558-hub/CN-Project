@@ -5,6 +5,14 @@ services:
       - "127.0.0.1:9100:9100"
     volumes:
       - exams:/var/lib/exam
+  server_asyncio:
+    build: .
+    profiles: ["tools", "experiments"]
+    command: ["python", "server_async.py", "--host", "0.0.0.0", "--port", "9100"]
+    ports:
+      - "127.0.0.1:9101:9100"
+    volumes:
+      - exams_asyncio:/var/lib/exam
   client:
     build: .
     profiles: ["tools"]
@@ -15,6 +23,30 @@ services:
     build: .
     profiles: ["tools"]
     command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
+  loadgen_threaded:
+    build: .
+    profiles: ["experiments"]
+    command: ["python", "-m", "loadgen.realistic", "data/examples/students.csv", "net101", "--host", "server", "--users", "2", "--session-seconds", "0"]
+    depends_on:
+      - server
+    volumes:
+      - part2-results:/app/runtime/results
+  loadgen_asyncio:
+    build: .
+    profiles: ["experiments"]
+    command: ["python", "-m", "loadgen.realistic", "data/examples/students.csv", "net101", "--host", "server_asyncio", "--port", "9100", "--users", "2", "--session-seconds", "0"]
+    depends_on:
+      - server_asyncio
+    volumes:
+      - part2-results:/app/runtime/results
+  experiment_runner:
+    build: .
+    profiles: ["experiments"]
+    command: ["python", "experiments/run_part2.py"]
+    volumes:
+      - part2-results:/app/runtime/part2-results
 volumes:
   exams:
+  exams_asyncio:
   ledger:
+  part2-results:

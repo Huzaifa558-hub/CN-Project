@@ -1,9 +1,10 @@
 """Single FIFO writer. Futures resolve only after the transaction exits."""
 import os
 import sqlite3
+import time
 from concurrent.futures import Future
 from pathlib import Path
-from queue import Full, Queue
+from queue import Empty, Full, Queue
 from threading import Thread
 
 from protocol import Fault
@@ -43,10 +44,18 @@ def initialize(path):
 
 
 class Store:
-    def __init__(self, path, capacity):
+    def __init__(self, path, capacity, batch_size=1, batch_window_ms=0):
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        if batch_window_ms < 0:
+            raise ValueError("batch_window_ms cannot be negative")
         initialize(path)
         self.path = path
         self.queue = Queue(capacity)
+        self.batch_size = batch_size
+        self.batch_window = batch_window_ms / 1000 if batch_size > 1 else 0
+        self.batches_committed = 0
+        self.operations_committed = 0
         self.worker = Thread(target=self._run)
         self.worker.start()
 
@@ -61,17 +70,57 @@ class Store:
     def _run(self):
         db = connect(self.path)
         try:
-            while (item := self.queue.get()) is not None:
-                action, future = item
-                try:
-                    with db:
-                        db.execute("BEGIN IMMEDIATE")
-                        result = action(db)
-                    future.set_result(result)
-                except Exception as exc:
-                    future.set_exception(exc)
+            stopping = False
+            while not stopping:
+                first = self.queue.get()
+                if first is None:
+                    break
+                batch = [first]
+                deadline = time.monotonic() + self.batch_window
+                while len(batch) < self.batch_size:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        break
+                    try:
+                        item = self.queue.get(timeout=timeout)
+                    except Empty:
+                        break
+                    if item is None:
+                        stopping = True
+                        break
+                    batch.append(item)
+                self._commit_batch(db, batch)
+                self.batches_committed += 1
+                self.operations_committed += len(batch)
         finally:
             db.close()
+
+    @staticmethod
+    def _commit_batch(db, batch):
+        results = []
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for index, (action, _) in enumerate(batch):
+                savepoint = "operation_" + str(index)
+                db.execute("SAVEPOINT " + savepoint)
+                try:
+                    results.append((action(db), None))
+                    db.execute("RELEASE " + savepoint)
+                except Exception as exc:
+                    db.execute("ROLLBACK TO " + savepoint)
+                    db.execute("RELEASE " + savepoint)
+                    results.append((None, exc))
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            for _, future in batch:
+                future.set_exception(exc)
+            return
+        for (_, future), (result, error) in zip(batch, results):
+            if error is None:
+                future.set_result(result)
+            else:
+                future.set_exception(error)
 
     def close(self):
         self.queue.put(None)

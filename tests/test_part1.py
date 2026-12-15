@@ -159,10 +159,12 @@ class Rules(Fixture):
 
 
 class Network(Fixture):
+    server_script = "server_threaded.py"
+
     def start(self, port=0, *options):
         self.logpath = self.folder / f"server-{time.time_ns()}.jsonl"
         with open(self.logpath, "wb") as log:
-            self.proc = subprocess.Popen([sys.executable, "server_threaded.py", "--port", str(port),
+            self.proc = subprocess.Popen([sys.executable, self.server_script, "--port", str(port),
                                           "--db", str(self.db), *options], cwd=ROOT, stdout=log, stderr=log)
         proc = self.proc
         def stop():
@@ -265,3 +267,37 @@ class Network(Fixture):
             self.assertEqual(receive(first)["id"], "1")
             with socket.create_connection(("127.0.0.1", port), 3) as second:
                 self.assertEqual(receive(second)["error"], "BUSY")
+
+    def test_protocol_auth_sequence_and_finalization(self):
+        port = self.start()
+        c = Client("127.0.0.1", port)
+        self.addCleanup(c.disconnect)
+        with self.assertRaisesRegex(Fault, "INVALID_LOGIN"):
+            c.call("LOGIN", student="demo1", password="wrong")
+        c.token = c.call("LOGIN", student="demo2", password="practice-two")["token"]
+        self.assertEqual(c.call("LIST_EXAMS")["exams"], [])
+        with self.assertRaisesRegex(Fault, "NOT_ENROLLED"):
+            c.call("GET_PAPER", exam="net101")
+
+        c.token = c.call("LOGIN", student="demo1", password="practice-one")["token"]
+        save = {"exam": "net101", "seq": 1, "question": "q1", "answer": "answer"}
+        first = c.call("SAVE", **save)
+        replay = c.call("SAVE", **save)
+        self.assertEqual(first["seq"], replay["seq"])
+        with self.assertRaisesRegex(Fault, "SEQ_CONFLICT"):
+            c.call("SAVE", **{**save, "answer": "conflict"})
+        final = c.call("SUBMIT", exam="net101", seq=2, answers={"q1": "answer"})
+        self.assertTrue(final["receipt"])
+        with self.assertRaisesRegex(Fault, "FINALIZED"):
+            c.call("SAVE", exam="net101", seq=3, question="q2", answer="late")
+
+    def test_protocol_deadline_admission(self):
+        with closing(connect(self.db)) as db:
+            db.execute("UPDATE exams SET deadline=? WHERE id='net101'", (int(time.time()) - 1,))
+            db.commit()
+        port = self.start()
+        c = Client("127.0.0.1", port)
+        self.addCleanup(c.disconnect)
+        c.token = c.call("LOGIN", student="demo1", password="practice-one")["token"]
+        with self.assertRaisesRegex(Fault, "DEADLINE"):
+            c.call("SAVE", exam="net101", seq=1, question="q1", answer="late")

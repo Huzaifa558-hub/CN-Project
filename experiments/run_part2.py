@@ -150,6 +150,12 @@ def prepare_database(template, db_path, roster, exam_file):
             leftover.unlink()
 
 
+def set_exam_deadline(db_path, deadline):
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("UPDATE exams SET deadline=? WHERE id='part2'", (deadline,))
+        db.commit()
+
+
 def make_run_plan(args):
     transports = ["threaded", "asyncio"]
     plan = []
@@ -270,6 +276,7 @@ def main():
     parser.add_argument("--seed", type=int, default=20261214)
     parser.add_argument("--results-root", default="runtime/part2-results")
     parser.add_argument("--run-timeout-seconds", type=int, default=3600)
+    parser.add_argument("--deadline-lead-seconds", type=int, default=120)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.repetitions < 1 or args.max_users < 1:
@@ -326,6 +333,12 @@ def main():
         run_dir.mkdir()
         db_path = run_dir / "exam.sqlite3"
         prepare_database(template, db_path, roster, exam_file)
+        exam_deadline = None
+        if config["experiment"] == "E3":
+            if args.deadline_lead_seconds <= 5:
+                parser.error("--deadline-lead-seconds must exceed the five-second E3 spike window")
+            exam_deadline = int(time.time()) + args.deadline_lead_seconds
+            set_exam_deadline(db_path, exam_deadline)
         server_log = run_dir / "server.jsonl"
         command = server_command(config["transport"], args, db_path, config["backlog"],
                                  config["nodelay"], config["group_size"], config["group_window"])
@@ -350,6 +363,7 @@ def main():
             ]
             if config["experiment"] == "E3":
                 load_args.append("--synchronize-submits")
+                load_args.append("--deadline-spike")
             result = subprocess.run(load_args, cwd=ROOT, capture_output=True, text=True,
                                     timeout=args.run_timeout_seconds)
             (run_dir / "loadgen.stdout.txt").write_text(result.stdout, encoding="utf-8")
@@ -361,6 +375,7 @@ def main():
             correctness = verify_acknowledgements(db_path, load_dir / "requests.jsonl", "part2")
             run_row = {
                 **config, "scenario": scenario, "seed": args.seed + index,
+                "exam_deadline_epoch": exam_deadline,
                 "mean_latency_ms": load_summary["latency_ms"]["mean"],
                 "p95_latency_ms": load_summary["latency_ms"]["p95"],
                 "p99_latency_ms": load_summary["latency_ms"]["p99"],

@@ -46,8 +46,10 @@ class AsyncServer:
         self.active += 1
         self.drained.clear()
         self.writers.add(writer)
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         if self.tcp_nodelay:
-            sock = writer.get_extra_info("socket")
             if sock is not None:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         peer = writer.get_extra_info("peername")
@@ -56,12 +58,17 @@ class AsyncServer:
         try:
             while True:
                 timeout = 10 if first_frame else 90
-                header = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
-                size = struct.unpack("!I", header)[0]
+                first_byte = await asyncio.wait_for(reader.readexactly(1), timeout=timeout)
+                first_frame = False
+                frame_deadline = time.monotonic() + 15
+                header_tail = await asyncio.wait_for(reader.readexactly(3), timeout=15)
+                size = struct.unpack("!I", first_byte + header_tail)[0]
                 if not 1 <= size <= MAX_FRAME:
                     raise Fault("FRAME_SIZE")
-                body = await asyncio.wait_for(reader.readexactly(size), timeout=15)
-                first_frame = False
+                remaining = frame_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                body = await asyncio.wait_for(reader.readexactly(size), timeout=remaining)
                 try:
                     msg = json.loads(body.decode("utf-8"), parse_constant=invalid_constant)
                     if not isinstance(msg, dict):

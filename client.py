@@ -27,6 +27,7 @@ class Client:
         self.last_connect_ms = 0.0
         self.connect_ms_this_call = 0.0
         self.last_first_attempt_error = None
+        self.last_timed_out = False
         self.reconnects = 0
         self.connections_opened = 0
 
@@ -58,6 +59,7 @@ class Client:
             self.last_connect_ms = 0.0
             self.connect_ms_this_call = 0.0
             self.last_first_attempt_error = None
+            self.last_timed_out = False
             for attempt in range(6):
                 self.last_attempts = attempt + 1
                 try:
@@ -77,6 +79,8 @@ class Client:
                 except (EOFError, OSError, Fault) as exc:
                     if attempt == 0:
                         self.last_first_attempt_error = str(exc)
+                    if isinstance(exc, (socket.timeout, TimeoutError)):
+                        self.last_timed_out = True
                     if isinstance(exc, Fault):
                         raise
                     self.disconnect()

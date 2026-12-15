@@ -134,6 +134,7 @@ def run_client_job(job):
             "first_attempt_failure": first_attempt_error,
             "eventual_result": outcome,
             "error": error,
+            "timed_out": client.last_timed_out,
             "lost_ack_simulated": lost_ack,
             "slow_client": slow_client,
             "slow_reader": slow_reader,
@@ -147,11 +148,10 @@ def run_client_job(job):
         disconnect_randomly()
         return reply
 
-    def wait_with_heartbeats(until):
+    def wait_with_heartbeats(unix_deadline):
+        until = time.monotonic() + max(0, unix_deadline - time.time())
         next_heartbeat = time.monotonic() + config["heartbeat_seconds"]
         while time.monotonic() < until:
-            if client.sock is None and config["connection_mode"] == "per-request":
-                pass
             now = time.monotonic()
             next_action = min(until, next_heartbeat)
             time.sleep(max(0, next_action - now))
@@ -201,9 +201,6 @@ def run_client_job(job):
             answers[question["id"]] = f"{row['student']} response {sequence + 1}"
             dirty_question = question["id"]
             if now >= last_autosave + config["autosave_seconds"] and dirty_question:
-                if config["synchronize_submits"]:
-                    SUBMIT_BARRIER.wait(timeout=config["barrier_timeout_seconds"])
-                    time.sleep(rng.uniform(0, config["submit_spike_seconds"]))
                 sequence += 1
                 lose_ack = rng.random() < config["lost_ack_rate"]
                 saved = perform("SAVE", {
@@ -213,10 +210,24 @@ def run_client_job(job):
                 last_autosave = now
                 if saved is not None:
                     dirty_question = None
-        if config["submit_at_offset_seconds"] is not None:
+        if config["deadline_spike"]:
+            exams = perform("LIST_EXAMS", {})
+            exam_row = next((item for item in exams["exams"] if item["id"] == config["exam"]), None)
+            if exam_row is None:
+                raise RuntimeError("exam missing from enrolled exam list")
+            if config["synchronize_submits"]:
+                SUBMIT_BARRIER.wait(timeout=config["barrier_timeout_seconds"])
+            submit_at = exam_row["deadline"] - config["submit_spike_seconds"] + rng.uniform(
+                0, config["submit_spike_seconds"]
+            )
+            wait_with_heartbeats(submit_at)
+        elif config["submit_at_offset_seconds"] is not None:
             spike_start = start_epoch + config["submit_at_offset_seconds"]
             wait_until = spike_start + rng.uniform(0, config["submit_spike_seconds"])
             wait_with_heartbeats(wait_until)
+        elif config["synchronize_submits"]:
+            SUBMIT_BARRIER.wait(timeout=config["barrier_timeout_seconds"])
+            time.sleep(rng.uniform(0, config["submit_spike_seconds"]))
         sequence += 1
         latest = perform("SUBMIT", {"exam": config["exam"], "seq": sequence, "answers": answers},
                          lose_ack=rng.random() < config["lost_ack_rate"])
@@ -263,7 +274,7 @@ def summarize(requests, clients, config, elapsed):
     latencies = [r["latency_ms"] for r in requests]
     total = len(requests)
     errors = sum(r["eventual_result"] != "ok" for r in requests)
-    timeout_count = sum("Timeout" in (r["error"] or "") for r in requests)
+    timeout_count = sum(r.get("timed_out", False) for r in requests)
     successful_by_client = [c["request_count"] - c["eventual_errors"] for c in clients]
     square_sum = sum(value * value for value in successful_by_client)
     fairness = (sum(successful_by_client) ** 2 / (len(successful_by_client) * square_sum)
@@ -343,6 +354,7 @@ def main():
     parser.add_argument("--connection-mode", choices=("persistent", "per-request"), default="persistent")
     parser.add_argument("--submit-spike-seconds", type=float, default=0)
     parser.add_argument("--submit-at-offset-seconds", type=float)
+    parser.add_argument("--deadline-spike", action="store_true")
     parser.add_argument("--synchronize-submits", action="store_true")
     parser.add_argument("--barrier-timeout-seconds", type=float, default=180)
     parser.add_argument("--source-address", action="append", default=[])
@@ -367,6 +379,8 @@ def main():
         parser.error("--think-min-seconds cannot exceed --think-max-seconds")
     if args.submit_at_offset_seconds is not None and args.submit_spike_seconds <= 0:
         parser.error("--submit-at-offset-seconds requires positive --submit-spike-seconds")
+    if args.deadline_spike and args.submit_spike_seconds <= 0:
+        parser.error("--deadline-spike requires positive --submit-spike-seconds")
     if args.synchronize_submits and args.processes > 1:
         parser.error("--synchronize-submits currently requires --processes 1")
     if args.synchronize_submits and args.workers < args.users:

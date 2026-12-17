@@ -3,6 +3,7 @@ import argparse
 import csv
 from concurrent.futures import ThreadPoolExecutor
 import json
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -112,18 +113,24 @@ def snmp_delta(before, after):
 
 
 def start_temp_server(service, script, port, db_path, exam_id, extra_args=None):
-    extra = " ".join(extra_args or [])
     pid_file = f"/tmp/srv_{port}.pid"
+    stop_temp_server(service, script, port)
+    command = shlex.join(["python", script, "--host", "0.0.0.0", "--port", str(port),
+                          "--db", db_path, *(extra_args or [])])
     cmd = (
-        f"[ -f {pid_file} ] && kill $(cat {pid_file}) 2>/dev/null || true; "
-        f"rm -f {db_path} {pid_file} && cp {TEMPLATE_DB} {db_path} && "
-        f"nohup python {script} --host 0.0.0.0 --port {port} --db {db_path} {extra} "
-        f">/tmp/srv_{port}.log 2>&1 & echo $! > {pid_file}"
+        f"set -e; rm -f {db_path} {db_path}-wal {db_path}-shm; "
+        f"cp {TEMPLATE_DB} {db_path}; "
+        f"nohup {command} </dev/null >/tmp/srv_{port}.log 2>&1 & echo $! > {pid_file}"
     )
     rc, out, err = dc_exec(service, ["bash", "-c", cmd], timeout=30)
     if rc != 0:
         raise RuntimeError(f"Server start failed on {service}:{port}: {out} {err}")
-    time.sleep(0.8)
+    for _ in range(20):
+        rc, out, _ = dc_exec(service, ["ss", "-H", "-lnt", f"sport = :{port}"])
+        if rc == 0 and out.strip():
+            return
+        time.sleep(0.15)
+    raise RuntimeError(f"Server did not listen on {service}:{port}")
 
 
 def stop_temp_server(service, script, port):
@@ -133,6 +140,14 @@ def stop_temp_server(service, script, port):
         ["bash", "-c", f"[ -f {pid_file} ] && kill $(cat {pid_file}) 2>/dev/null || true; rm -f {pid_file}"],
         timeout=15,
     )
+    for _ in range(20):
+        rc, out, err = dc_exec(service, ["ss", "-H", "-lnt", f"sport = :{port}"])
+        if rc != 0:
+            raise RuntimeError(f"Could not inspect {service}:{port}: {err}")
+        if not out.strip():
+            return
+        time.sleep(0.15)
+    raise RuntimeError(f"Server still listening on {service}:{port} after stop")
 
 
 def run_client_load(

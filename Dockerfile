@@ -19,6 +19,6 @@ COPY labnet ./labnet
 COPY tests ./tests
 COPY data/examples ./data/examples
 
-RUN chmod +x /app/labnet/*.sh 2>/dev/null || true
+RUN sed -i 's/\r$//' /app/labnet/*.sh && chmod +x /app/labnet/*.sh
 
 CMD ["python", "server_threaded.py", "--host", "0.0.0.0"]
